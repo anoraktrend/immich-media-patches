@@ -25,8 +25,8 @@ import java.util.List;
  */
 public final class ImmichBridge {
 
-    public static final String AUTHORITY = "app.alextran.immich.bridge";
-    public static final String PERMISSION = "app.alextran.immich.permission.BRIDGE";
+    public static final String AUTHORITY = "app.impich.bridge";
+    public static final String PERMISSION = "app.impich.permission.BRIDGE";
     public static final String BASE_URI = "content://" + AUTHORITY;
 
     private ImmichBridge() {
@@ -51,7 +51,7 @@ public final class ImmichBridge {
         }
     }
 
-    /** content://app.alextran.immich.bridge/&lt;thumb|original&gt;/&lt;key&gt; */
+    /** content://app.impich.bridge/&lt;thumb|original&gt;/&lt;key&gt; */
     public static Uri uri(String kind, String key) {
         String normalized = key != null && key.indexOf('/') >= 0 ? key : "r/" + key;
         return Uri.parse(BASE_URI + "/" + kind + "/" + normalized);

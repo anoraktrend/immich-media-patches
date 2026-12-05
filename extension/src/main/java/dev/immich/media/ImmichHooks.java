@@ -114,6 +114,12 @@ public final class ImmichHooks {
      */
     public static Uri thumbBase(Context context, Uri original) {
         ImmichConfig config = ImmichConfig.get(context);
+        if (config == null || !config.isConfigured()) {
+            // Neither bridge nor baked credentials: leave the stock MediaStore query in place
+            // so the picker still shows the device gallery instead of an empty list.
+            ImmichLog.d("thumbBase(" + original + ") -> not configured, stock gallery");
+            return original;
+        }
         String kind = "thumb";
         if (original != null) {
             String path = original.getPath();
@@ -193,8 +199,8 @@ public final class ImmichHooks {
      */
     public static Uri galleryBase() {
         ImmichConfig config = ImmichConfig.peek();
-        if (config == null) {
-            ImmichLog.w("galleryBase() before provider init, falling back to MediaStore");
+        if (config == null || !config.isConfigured()) {
+            ImmichLog.w("galleryBase() without bridge/credentials, falling back to MediaStore");
             return MediaStore.Files.getContentUri("external");
         }
         Uri result = Uri.parse("content://" + config.authority + "/thumb");

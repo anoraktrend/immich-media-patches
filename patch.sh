@@ -1,34 +1,44 @@
 #!/usr/bin/env bash
-# Convenience wrapper: ./patch.sh discord|tumblr <input.apk> [output.apk]
+# Convenience wrapper: ./patch.sh discord|tumblr|immich <input> [output]
 #
-# Signing: when KEYSTORE_PATH is set in .env, patched APKs are signed with the
-# project keystore — the same key signs the custom Immich build, which is what
-# makes the bridge's signature-level permission grant. Without it, Morphe's
-# built-in signer is used (v1 behaviour).
+# Base patch sets: set BASE_BUNDLE to the host's community bundle to combine it in
+# the same run, e.g.
+#   BASE_BUNDLE=build-deps/venus-1.21.1.mpp ./patch.sh discord discord.apkm
+#
+# Signing: Morphe's built-in per-install signer is the verified path. It signs the
+# Immich patch and every picker with the same key, which is what makes the bridge's
+# signature-level permission grant. Setting KEYSTORE_* in .env overrides it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MORPHE_JAR="${MORPHE_JAR:-/home/lucy/Downloads/morphe-desktop-1.15.0-all.jar}"
+MORPHE_JAR="${MORPHE_JAR:-/home/lucy/morphe/morphe-desktop-2.6.3-all.jar}"
 BUNDLE="$ROOT/build/immich-media-patches.mpp"
 
 [ -f "$ROOT/.env" ] && . "$ROOT/.env"
 
-# Both options are optional in v2: without them the patched app takes its
-# configuration from the Immich app on the device (bridge mode).
+# Both options are optional: without them the patched app takes its configuration
+# from the Immich app on the device (bridge mode).
 
 target="${1:-}"
 input="${2:-}"
-[ -n "$target" ] && [ -n "$input" ] || { echo "usage: $0 <discord|tumblr> <input.apk> [output.apk]" >&2; exit 1; }
+[ -n "$target" ] && [ -n "$input" ] || {
+    echo "usage: $0 <discord|tumblr|immich> <input> [output]" >&2
+    exit 1
+}
 
 case "$target" in
-    discord) patch_name="Immich photo picker" ;;
-    tumblr) patch_name="Immich photo picker" ;;
+    discord|tumblr) patch_name="Immich photo picker" ;;
+    immich) patch_name="Immich photo bridge" ;;
     *) echo "unknown target: $target" >&2; exit 1 ;;
 esac
 
 output="${3:-$ROOT/build/$target-immich.apk}"
 
 [ -f "$BUNDLE" ] || "$ROOT/build.sh"
+
+BUNDLES=()
+[ -n "${BASE_BUNDLE:-}" ] && BUNDLES+=(-p "$BASE_BUNDLE")
+BUNDLES+=(-p "$BUNDLE")
 
 KEYSTORE_ARGS=()
 if [ -n "${KEYSTORE_PATH:-}" ] && [ -f "$KEYSTORE_PATH" ]; then
@@ -45,7 +55,7 @@ PATCH_OPTIONS=()
 [ -n "${IMMICH_API_KEY:-}" ] && PATCH_OPTIONS+=(-O "immichApiKey=$IMMICH_API_KEY")
 
 java -Djava.awt.headless=true -jar "$MORPHE_JAR" patch \
-    -p "$BUNDLE" \
+    "${BUNDLES[@]}" \
     -e "$patch_name" \
     "${PATCH_OPTIONS[@]}" \
     "${KEYSTORE_ARGS[@]}" \

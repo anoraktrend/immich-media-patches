@@ -15,7 +15,10 @@ import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction35c
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.reandroid.json.JSONArray
+import com.reandroid.json.JSONObject
 import org.w3c.dom.Element
+import java.io.File
 import java.lang.reflect.Modifier
 
 private const val EXTENSION_PATH = "extensions/immich-media.mpe"
@@ -30,6 +33,24 @@ private const val DISCORD_VERSIONS = "351.11 - Stable"
 
 private const val TUMBLR_PACKAGE = "com.tumblr"
 private const val TUMBLR_VERSIONS = "47.0.0.108"
+
+private const val IMMICH_PACKAGE = "app.alextran.immich"
+private const val IMMICH_VERSIONS = "3.4.2"
+
+private const val BRIDGE_AUTHORITY = "app.impich.bridge"
+private const val BRIDGE_PERMISSION = "app.impich.permission.BRIDGE"
+private const val BRIDGE_PROVIDER_CLASS = "dev.immich.bridge.BridgeProvider"
+
+/**
+ * The extension's SQLite engine. Immich's drift schema uses STRICT tables, which the
+ * Android 13 framework SQLite cannot parse, so the patch brings its own SQLite 3.49.
+ * The library ships inside the patch bundle and is added to the APK at patch time.
+ */
+private const val NATIVE_LIBRARY_ABI = "arm64-v8a"
+private const val NATIVE_LIBRARY_NAME = "libsqlite3x.so"
+
+/** Anchor for reading patch-bundle resources; loaded by the patcher's URLClassLoader. */
+private object NativeLibraryResources
 
 /**
  * First-class [Compatibility] declarations. The legacy `package to versions` form is
@@ -67,6 +88,22 @@ private val TUMBLR_COMPATIBILITY = Compatibility(
             ),
             minSdk = 26,
         ),
+    ),
+)
+
+/**
+ * The official Immich app. The patch adds the bridge provider in place, so the app and the
+ * patched pickers are signed by the same Morphe installation and the signature-level
+ * bridge permission is granted without any manual step.
+ */
+private val IMMICH_COMPATIBILITY = Compatibility(
+    name = "Immich",
+    packageName = IMMICH_PACKAGE,
+    // Patched from the release APK published on GitHub.
+    apkFileType = ApkFileType.APK,
+    appIconColor = 0x4250AF,
+    targets = listOf(
+        AppTarget(version = IMMICH_VERSIONS, versionCode = 3042299, minSdk = 26),
     ),
 )
 
@@ -361,6 +398,36 @@ val tumblrImmichMediaPatch = bytecodePatch(
 
 // endregion
 
+// region Immich
+
+private val immichBridgeResources = resourcePatch(
+    name = "Immich bridge provider",
+    description = "Registers the read-only provider that lets patched pickers browse Immich.",
+) {
+    compatibleWith(IMMICH_COMPATIBILITY)
+
+    execute {
+        installBridgeProvider(this)
+        installBridgeNativeLibrary(this)
+    }
+}
+
+val immichBridgePatch = bytecodePatch(
+    name = "Immich photo bridge",
+    description = "Adds the bridge that serves the Immich timeline and originals to patched pickers.",
+) {
+    compatibleWith(IMMICH_COMPATIBILITY)
+    dependsOn(immichBridgeResources)
+    extendWith(EXTENSION_PATH)
+
+    execute {
+        // No hooks into Flutter: the provider reads the app's own widget session and
+        // drift database, and MediaStore for not-yet-backed-up assets.
+    }
+}
+
+// endregion
+
 /** Descriptor index of the first local register, i.e. where parameters stop. */
 private fun MutableMethod.parameterBase(): Int {
     val implementation = implementation ?: error("$definingClass->$name has no implementation")
@@ -553,6 +620,68 @@ private fun MutableMethod.indexOfMethodCall(methodName: String, definingClass: S
     error("No call to $methodName in $definingClass->$name")
 }
 
+private fun installBridgeNativeLibrary(context: ResourcePatchContext) {
+    // The extension carries a modern SQLite engine because the platform one cannot open
+    // Immich's STRICT tables. ResourcePatchContext has no public add-file API, so reach
+    // the coder that the resource pipeline uses internally.
+    val coderField = ResourcePatchContext::class.java.getDeclaredField("resourceCoder")
+    coderField.isAccessible = true
+    val coder = coderField.get(context)
+
+    val rootField = coder.javaClass.getDeclaredField("otherResourcesRootDirectory")
+    rootField.isAccessible = true
+    val root = rootField.get(coder) as File
+
+    val relativePath = "lib/$NATIVE_LIBRARY_ABI/$NATIVE_LIBRARY_NAME"
+    val destination = File(root, relativePath)
+    destination.parentFile?.mkdirs()
+
+    val resourcePath = "/native/$NATIVE_LIBRARY_ABI/$NATIVE_LIBRARY_NAME"
+    val resource = NativeLibraryResources::class.java.getResourceAsStream(resourcePath)
+        ?: error("Patch bundle is missing $resourcePath")
+    resource.use { input -> destination.outputStream().use { output -> input.copyTo(output) } }
+
+    // With extractNativeLibs=false the library must stay uncompressed to be mapped from
+    // the APK. The encoder reads this list when deciding each entry's compression.
+    val workingDirField = coder.javaClass.getDeclaredField("workingDir")
+    workingDirField.isAccessible = true
+    val workingDir = workingDirField.get(coder) as File
+    val uncompressedFile = File(workingDir, "uncompressed-files.json")
+    val json = if (uncompressedFile.isFile) JSONObject(uncompressedFile) else JSONObject()
+    val paths = json.optJSONArray("paths") ?: JSONArray().also { json.put("paths", it) }
+    paths.put(relativePath)
+    json.write(uncompressedFile)
+}
+
+private fun installBridgeProvider(context: ResourcePatchContext) {
+    context.document("AndroidManifest.xml").use { document ->
+        val application = document.getElementsByTagName("application").item(0) as? Element
+            ?: error("AndroidManifest.xml has no <application> element")
+        val manifest = document.getDocumentElement()
+
+        removeElements(document, "provider", "android:authorities", BRIDGE_AUTHORITY)
+        removeElements(document, "permission", "android:name", BRIDGE_PERMISSION)
+
+        // Signature level: only apps signed by the same Morphe installation can call the
+        // bridge. Morphe re-signs every patched app with the same per-install key, so the
+        // grant between Immich and the pickers needs no user action.
+        val permission = document.createElement("permission")
+        permission.setAttribute("android:name", BRIDGE_PERMISSION)
+        permission.setAttribute("android:protectionLevel", "signature")
+        manifest.insertBefore(permission, application)
+
+        val provider = document.createElement("provider")
+        provider.setAttribute("android:name", BRIDGE_PROVIDER_CLASS)
+        provider.setAttribute("android:authorities", BRIDGE_AUTHORITY)
+        provider.setAttribute("android:exported", "true")
+        provider.setAttribute("android:readPermission", BRIDGE_PERMISSION)
+        provider.setAttribute("android:grantUriPermissions", "true")
+        application.appendChild(provider)
+
+        ensureUsesPermission(document, "android.permission.INTERNET")
+    }
+}
+
 private fun installProvider(context: ResourcePatchContext, authority: String) {
     val baseUrl = immichBaseUrl.value ?: ""
     val apiKey = immichApiKey.value ?: ""
@@ -594,7 +723,7 @@ private fun installProvider(context: ResourcePatchContext, authority: String) {
         // it) and <queries> is mandatory because Android 11+ hides other apps'
         // providers otherwise — the failure mode is an "Unknown authority" exception
         // that even shell testing cannot reproduce.
-        ensureUsesPermission(document, "app.alextran.immich.permission.BRIDGE")
+        ensureUsesPermission(document, BRIDGE_PERMISSION)
         ensureBridgeQuery(document)
     }
 }
@@ -622,7 +751,7 @@ private fun ensureBridgeQuery(document: org.w3c.dom.Document) {
         for (providerIndex in 0 until providers.length) {
             val authorities = (providers.item(providerIndex) as? Element)
                 ?.getAttribute("android:authorities")
-            if (authorities == "app.alextran.immich.bridge") {
+            if (authorities == BRIDGE_AUTHORITY) {
                 return
             }
         }
@@ -633,7 +762,7 @@ private fun ensureBridgeQuery(document: org.w3c.dom.Document) {
         document.createElement("queries").also { document.getDocumentElement().appendChild(it) }
     }
     val provider = document.createElement("provider")
-    provider.setAttribute("android:authorities", "app.alextran.immich.bridge")
+    provider.setAttribute("android:authorities", BRIDGE_AUTHORITY)
     queries.appendChild(provider)
 }
 

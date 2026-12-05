@@ -52,11 +52,34 @@ HushTumblr 0.0.11 needs Morphe 2.2.0 or newer (its patches use the newer patcher
 these patches on their own still load on Morphe 1.15.0.
 
 By default the patched apps take their configuration from the **Immich app** on the
-device (bridge mode — build it from
-[the fork](https://github.com/anoraktrend/immich-android-bridge), branch
-`android-bridge`). To bake a server URL and API key into the APK instead, pass the
-`immichBaseUrl` / `immichApiKey` options — both are optional since v2, see
-Configuration.
+device (bridge mode): patch the official Immich 3.4.2 APK with **Immich photo bridge**
+too. The patch adds the signature-guarded provider in place and carries its own SQLite
+engine, so the Immich app is still the only component that talks to the server. To bake a
+server URL and API key into the picker APK instead, pass the `immichBaseUrl` /
+`immichApiKey` options — both are optional since v2, see Configuration.
+
+## The Immich app (bridge mode)
+
+The bridge is not a separate app and does not need a custom Immich build. Patch the
+official Immich 3.4.2 APK (`app.alextran.immich`, versionCode `3042299`) from
+[GitHub releases](https://github.com/immich-app/immich/releases/tag/v3.4.2):
+
+```bash
+java -jar morphe-desktop-2.6.3-all.jar patch \
+  -p patches-<version>.mpp -e "Immich photo bridge" \
+  -o out/immich.apk \
+  immich-3.4.2-arm64-v8a.apk
+```
+
+The patch injects the provider and the SQLite 3.49 engine the Immich timeline needs.
+Immich's drift schema creates `STRICT` tables, which Android 13's framework SQLite
+(3.32) cannot even parse — the framework marks the database corrupt. The `.mpp` carries
+`libsqlite3x.so` and adds it to the APK stored uncompressed and page-aligned; Requery's
+Java classes ship in the patch extension. No pre-processed Immich base is required.
+
+Morphe re-signs Immich and the pickers with the same per-install key, so the
+`signature` bridge permission is granted automatically. Sign in to Immich as usual; the
+pickers then list the app's own timeline (server + not-yet-backed-up local assets).
 
 ## How it works
 
@@ -91,7 +114,7 @@ the server and session at runtime.
 
 ```
 build.sh                     builds build/immich-media-patches.mpp
-build-immich.sh              builds the custom Immich APK (the orchestrator) from source
+build-immich.sh              legacy: built the retired from-source Immich fork
 tools/bridge-probe/          tiny APK exercising the v2 bridge (trusted + untrusted builds)
 patches/src/main/kotlin/     Morphe patch module (Kotlin)
 extension/src/main/java/     runtime injected into the APK (Java, dexed to extensions/*.mpe)
@@ -179,23 +202,18 @@ packages that matter. That trace is what isolated every trap above.
 * Releases are cut from `build/immich-media-patches.mpp` (`VERSION=x.y.z ./build.sh`)
   and published as `patches-<version>.mpp`; Morphe can fetch them from this repository.
 
-## Next version
+## The bridge
 
-[`docs/v2-orchestrator.md`](docs/v2-orchestrator.md) plans turning the Immich mobile app
-(**built from source**) into the orchestrator: it lends its own session credentials to the
-patched pickers (auto-discovery, no rebuild per user), serves the **full gallery** —
-device-local and server assets interleaved exactly as the Immich app's own timeline shows
-them — and becomes the only component that talks to the server. The Immich modifications are
-developed as a fork (`anoraktrend/immich-android-bridge`, branch `android-bridge`), so the
-AGPL app and its changes ship together. The doc carries the verified merge SQL, the build
-recipe, the signature-permission security model, and the phase plan.
+The bridge ships in two halves from the same bundle. Immich gets the provider and its
+SQLite engine from **Immich photo bridge**; the pickers get a thin local provider from
+**Immich photo picker** that proxies rows and stages `_data` paths. The full design,
+verified SQL and security model are in [`docs/v2-orchestrator.md`](docs/v2-orchestrator.md).
 
-**Status (2026-11-13):** the bridge is implemented and both surfaces are verified on
-device — the Immich build serves `config` / `timeline` / `size` / media, and re-patched
-Discord and Tumblr list and fetch through it (byte-identical to the probe), with the
-baked meta-data retained as the fallback. UI acceptance is complete — Discord messages
-and Tumblr posts + messenger images on both apps. Configuration lives in the Immich app
-itself: the orchestrator removed the need for any settings UI in the pickers.
+**Status (2026-12-05):** verified end to end on the official Immich 3.4.2 APK patched
+in place, with no pre-modified base and no `.env`. The probe reports the live server,
+20 timeline rows, and byte-identical thumb/original streams; Discord and Tumblr list the
+Immich library, render thumbnails and send full-resolution originals. The earlier
+from-source fork has been retired.
 
 ## License
 

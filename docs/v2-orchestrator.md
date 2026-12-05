@@ -13,14 +13,32 @@ Design and work plan for the next version. v1 is shipped and verified; see the
 Config is baked into each APK at patch time (`immichBaseUrl` / `immichApiKey` as manifest
 `<meta-data>`). Every patched app carries credentials and its own HTTP client.
 
+## Implementation update (2026-12-05)
+
+The from-source fork is **retired**. The bridge now ships as a Morphe patch for the
+**official Immich 3.4.2 APK** (`app.alextran.immich`, versionCode `3042299`):
+
+- The patch injects `BridgeProvider` and its manifest entries into the stock app, and
+  Morphe re-signs Immich and the pickers with the same per-install key, so the
+  `signature` permission is granted automatically.
+- Immich's drift schema uses SQLite `STRICT` tables. Android 13's framework SQLite (3.32)
+  predates `STRICT` (3.37) and marks the database corrupt. The patch extension carries
+  Requery SQLite 3.49's Java classes, and the `.mpp` carries `libsqlite3x.so`; the patch
+  adds the library to the APK stored uncompressed and page-aligned. The bridge reads
+  `immich.sqlite` through Requery, so no modified base APK is needed.
+- The sections below that describe building Immich from source, fork rebases or the
+  project keystore are historical. The current verified path is the patch command in the
+  [README](../README.md#the-immich-app-bridge-mode).
+
 ## Requirements change (this revision)
 
 - **Removed:** "Immich-only gallery; never merge device-local media." v2 must present the
   **full gallery** — local (on-device) and remote (server) assets interleaved exactly as
   the Immich app's own timeline shows them — and the orchestrator is what provides it.
-- **Immich itself is built from source**, not Morphe-patched. The bridge is first-party
-  Kotlin in the app: no Flutter unpick, no dex injection into a Flutter host, full control
-  of the manifest (custom signature permission on our own provider).
+- **Immich itself is patched in place** with Morphe, not rebuilt from source (updated
+  2026-12-05). The bridge is injected Java in the app's process: the Flutter side is not
+  unpicked, and the manifest gains the custom signature permission on our own provider.
+  A from-source fork was used to prove the design and is now retired.
 - **Unchanged:** consumers keep a thin local provider and `_data` staging. An orchestrator
   cannot hand another app a real path into its sandbox — the v1 traps are all about `_data`
   needing to be a real file path, and that requirement does not move.
@@ -127,19 +145,22 @@ Tag `v3.4.1` pins (all now installed on this machine):
   (`KEYSTORE_PATH` / `KEYSTORE_ALIAS` / `KEYSTORE_PASSWORD`). Losing it costs an
   uninstall/restore cycle on every app — keep a backup copy.
 
-## Where the Immich modifications live (the fork)
+## Where the Immich modifications live (historical fork)
 
-The modifications are kept as a **fork**: `anoraktrend/immich-android-bridge` (a true
-GitHub fork of `immich-app/immich`, public like upstream) with a working branch
-**`android-bridge`** cut from release tag `v3.4.1`.
+The modifications were prototyped in a **fork**: `anoraktrend/immich-android-bridge` (a
+true GitHub fork of `immich-app/immich`, public like upstream) with a working branch
+**`android-bridge`** cut from release tag `v3.4.1`. It is kept as reference, but the
+shipping path no longer uses it: the same Java bridge is injected into the official APK by
+**Immich photo bridge**.
 
 - `origin` = the fork, `upstream` = `immich-app/immich` (blob-filtered) for rebases.
 - Upgrades: fetch the new release tag from `upstream`, rebase `android-bridge`, re-copy
   `merged_asset.drift` and diff it, rebuild.
 - The local checkout `/home/lucy/media/Android/immich-app` is a sparse copy of the same
   repo and doubles as the build tree.
-- Licensing falls out of the fork: the modified app stays AGPL-3.0 with its source, and
-  nothing AGPL needs to live in this Unlicense repository.
+- Licensing: the fork stays AGPL-3.0 with its source. The shipped patch adds Java classes
+  and a native SQLite library to an APK the user already has; the patch repository itself
+  remains Unlicense.
 
 ## OS support
 
@@ -156,7 +177,7 @@ trap table is API-agnostic.
 ## Architecture
 
 ```
-Immich app (custom build)                     Discord / Tumblr (patched)
+Immich app (official 3.4.2 + bridge patch)    Discord / Tumblr (patched)
   bridge provider                               thin local provider
     config   <- widget prefs (live session)       proxy rows + stage _data
     timeline <- immich.sqlite, mergedAsset SQL    (existing code; new upstream)
@@ -169,8 +190,8 @@ Immich app (custom build)                     Discord / Tumblr (patched)
 
 ## The bridge (contract draft)
 
-- Authority `app.alextran.immich.bridge`, guarded by
-  `app.alextran.immich.permission.BRIDGE` (`protectionLevel="signature"`), declared and
+- Authority `app.impich.bridge`, guarded by
+  `app.impich.permission.BRIDGE` (`protectionLevel="signature"`), declared and
   required by the provider. Read-only.
 - `config` → server endpoint + session key via `ImmichAPI.getServerConfig(context)`, or a
   clean "not signed in" signal (blanked prefs).
@@ -200,7 +221,7 @@ the running app:
 - `openFile` → remote thumbnail 18730 B (WebP) and original streamed; local preview
   842 B (loadThumbnail→JPEG) and original served as a MediaStore fd.
 - Denial: the differently-signed probe is refused with
-  `SecurityException: caller lacks app.alextran.immich.permission.BRIDGE` (see traps).
+  `SecurityException: caller lacks app.impich.permission.BRIDGE` (see traps).
 - Dedup proof: a fresh test image pushed to DCIM appeared as a *remote* row within
   minutes once the app's backup ran — exactly the merge SQL's local→remote handoff.
 
@@ -217,7 +238,7 @@ Install-dance notes (stock → custom build, all verified):
 - **Runtime permissions do not survive a reinstall.** Android stores grants in system
   state, not app data — after the restore the app had no media permissions, its device
   sync found zero local assets, and its own local library view was empty. Re-grant:
-  `pm grant app.alextran.immich android.permission.{READ_MEDIA_IMAGES,READ_MEDIA_VIDEO,READ_MEDIA_VISUAL_USER_SELECTED,READ_MEDIA_AUDIO,ACCESS_MEDIA_LOCATION}`
+  `pm grant app.impich android.permission.{READ_MEDIA_IMAGES,READ_MEDIA_VIDEO,READ_MEDIA_VISUAL_USER_SELECTED,READ_MEDIA_AUDIO,ACCESS_MEDIA_LOCATION}`
   (or open the app UI and let it ask), then restart the app to re-sync.
 - Data (prefs incl. the live login, `app_flutter/immich.sqlite`) survives the tar round
   trip.
@@ -242,7 +263,7 @@ Install-dance notes (stock → custom build, all verified):
     not crash; re-enabling restores it without touching the picker.
   - `am force-stop` on the Immich app does **not** break anything — the event log
     shows the process restarted on demand (`am_proc_start … content provider …
-    app.alextran.immich.bridge.BridgeProvider`) when a consumer resolves its config.
+    app.impich.bridge.BridgeProvider`) when a consumer resolves its config.
   - The real failure modes are therefore: app absent, signed out, wrong signer, or
     server unreachable.
   - Since 2.0.1 the mode is logged at provider start
@@ -259,7 +280,7 @@ Install-dance notes (stock → custom build, all verified):
 
 1. **Package visibility (`<queries>`).** A targetSdk 30+ consumer cannot reach the
    bridge provider unless its manifest declares
-   `<queries><provider android:authorities="app.alextran.immich.bridge"/></queries>`.
+   `<queries><provider android:authorities="app.impich.bridge"/></queries>`.
    The failure is `IllegalArgumentException: Unknown authority …` — indistinguishable
    from a missing provider — and shell/root tests *cannot* reproduce it (they are
    privileged). **The consumer patches must add the queries element.**
@@ -310,9 +331,16 @@ Install-dance notes (stock → custom build, all verified):
 - **Phase 5 — polish.** Active source surfaced in logs (bridge vs direct); staged-file sweep (already in
   v1); document the bridge so other hosts can implement it; licence layout for the Immich
   modifications (below).
+- **Phase 6 — in-place patch: complete (2026-12-05).** The fork bridge was ported to
+  Java, Requery SQLite 3.49 was bundled into the extension and its `libsqlite3x.so`
+  injected by the patch, and the official Immich 3.4.2 APK was patched from scratch.
+  Probe: `PROBE OK`, 20 timeline rows, thumb + original streams; Discord and Tumblr
+  pickers list the Immich library, preview and send. The fork is retired.
 
 ## Operational notes
 
+These describe the historical from-source setup. The current build is `./build.sh`
+followed by the patch command in the README; no Immich checkout or Gradle build is used.
 - **Checkout:** `/home/lucy/media/Android/immich-app` — sparse clone of the fork
   (`origin` = `anoraktrend/immich-android-bridge`, `upstream` = `immich-app/immich`),
   currently on branch `android-bridge` at tag `v3.4.1`. Sparse paths:
@@ -355,8 +383,8 @@ Install-dance notes (stock → custom build, all verified):
     Gradle logic switches on that exact path. `build-immich.sh` symlinks the project
     keystore there and writes `mobile/android/key.properties` from `.env`.
 - **Replacing the device's Immich app** (custom build keeps `applicationId
-  app.alextran.immich` but has a different signer): back up
-  `/data/data/app.alextran.immich` and `/data/user_de/0/app.alextran.immich` **before
+  app.impich` but has a different signer): back up
+  `/data/data/app.impich` and `/data/user_de/0/app.impich` **before
   uninstalling** — they carry the login session
   (`shared_prefs/HomeWidgetPreferences.xml`) and the timeline DB (`app_flutter/immich.sqlite`).
   A full uninstall is required (`-k` breaks differently-signed installs), `adb install -d`
@@ -384,10 +412,11 @@ Install-dance notes (stock → custom build, all verified):
 
 ## Licensing
 
-Immich mobile is **AGPL-3.0**, and the fork (`anoraktrend/immich-android-bridge`) carries
-that license with its source — so if the custom APK is ever distributed, the
-corresponding source is already published. This repository (the Morphe patches and the
-provider extension) stays **The Unlicense**; no AGPL code is copied into it.
+Immich mobile is **AGPL-3.0**. The shipping patch does not redistribute Immich: it
+modifies an APK on the user's machine, and the bridge extension is original code. The
+historical fork (`anoraktrend/immich-android-bridge`) carries AGPL-3.0 with its source.
+This repository (the Morphe patches and the provider extension) stays **The Unlicense**;
+no AGPL code is copied into it.
 
 ## Relationship to `immich-cloud-media`
 

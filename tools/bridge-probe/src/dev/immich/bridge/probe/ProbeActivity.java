@@ -23,7 +23,7 @@ import java.util.ArrayList;
  */
 public class ProbeActivity extends Activity {
   private static final String TAG = "ImmichBridgeProbe";
-  private static final String AUTH = "app.alextran.immich.bridge";
+  private static final String AUTH = "app.impich.bridge";
   private static final Uri BASE = Uri.parse("content://" + AUTH);
 
   @Override
