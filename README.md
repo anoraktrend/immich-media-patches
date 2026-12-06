@@ -9,8 +9,17 @@ base flow (original APKM + the host's community patch set + these patches):
 
 | App | Picker | Preview | Send |
 | --- | --- | --- | --- |
-| `com.discord` 351.11 - Stable | Immich library | thumbnails (~13 KB/cell) | messages, full-resolution original |
-| `com.tumblr` 47.0.0.108 | Immich library | renders in composer | photo posts and messenger images |
+| `com.discord` 351.11 - Stable | Immich library | thumbnails (~13 KB/cell) | messages — photos and videos, full-resolution original |
+| `com.tumblr` 47.0.0.108 | Immich library | renders in composer | photo posts, video posts, messenger images |
+
+Videos need their own seams because each host's upload pipeline reaches the asset
+without passing through the hooks that images use: Discord's video path reads
+duration/dimensions and transcodes straight from the attachment URI
+(`MediaResolver.handleVideoMetadata` / `handleVideo`), and Tumblr builds video item URIs
+onto the MediaStore video collection at several call sites that never call
+`GalleryMedia.d()`. Both are covered since 2.1.1. Attaching a large video takes a few
+seconds because the original is staged in full before upload; streaming with range
+requests is a possible future optimization.
 
 ## Releases
 

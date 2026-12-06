@@ -1,5 +1,6 @@
 package dev.immich.media;
 
+import android.content.ContentUris;
 import android.content.Context;
 import android.net.Uri;
 import android.provider.MediaStore;
@@ -180,6 +181,24 @@ public final class ImmichHooks {
             return "null";
         }
         return value.length() <= 72 ? value : value.substring(0, 72) + "...";
+    }
+
+    /**
+     * Conditional {@code ContentUris.withAppendedId}. The gallery and posting stacks build
+     * video item URIs straight onto the MediaStore video collection at several call sites
+     * (Tumblr's video size, VideoBlock and adapter builders) without going through
+     * {@code GalleryMedia.d()}, and a stock video URI for one of our ids points at a
+     * MediaStore row that does not exist. Ours resolve to the provider's original;
+     * everything else runs the stock call unchanged.
+     */
+    public static Uri appendId(Uri builder, long id) {
+        ImmichConfig config = ImmichConfig.peek();
+        if (config != null && isImmichId(config.context(), id)) {
+            Uri result = Uri.parse("content://" + config.authority + "/media/" + id);
+            ImmichLog.d("appendId(" + builder + ", " + id + ") -> " + result);
+            return result;
+        }
+        return ContentUris.withAppendedId(builder, id);
     }
 
     /** Builds the original media URI for an asset id. */

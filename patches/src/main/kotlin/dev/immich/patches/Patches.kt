@@ -42,6 +42,29 @@ private const val BRIDGE_PERMISSION = "app.impich.permission.BRIDGE"
 private const val BRIDGE_PROVIDER_CLASS = "dev.immich.bridge.BridgeProvider"
 
 /**
+ * Obfuscated Tumblr classes in the gallery and posting stacks that touch MediaStore without
+ * living under the com/tumblr package. The withAppendedId rewrite scans these in addition to
+ * the whole app package; the hook defers to stock behaviour for ids we did not issue, so the
+ * broad scan is behaviour preserving.
+ */
+private val OBFUSCATED_MEDIA_CALLERS = setOf(
+    "Lplc;",
+    "Lplc\$a;",
+    "Lanc\$e;",
+    "Lanc\$f;",
+    "Lxij;",
+    "Lsld;",
+    "Lbt8;",
+    "Lgfi;",
+    "Lj0b;",
+    "Lht8;",
+    "Ls7i;",
+    "Lvk9;",
+    "Lxa9;",
+    "Lfq6;",
+)
+
+/**
  * The extension's SQLite engine. Immich's drift schema uses STRICT tables, which the
  * Android 13 framework SQLite cannot parse, so the patch brings its own SQLite 3.49.
  * The library ships inside the patch bundle and is added to the APK at patch time.
@@ -191,6 +214,43 @@ val discordImmichMediaPatch = bytecodePatch(
                 move-result-object v$resolveUriRegister
             """.trimIndent(),
         )
+
+        // Video attachments take two paths that bypass resolveToUri entirely: the upload
+        // pipeline reads duration and dimensions through handleVideoMetadata (which runs
+        // MediaExtractor/MediaMetadataRetriever on the picker URI) and transcodes through
+        // handleVideo. Both receive the picker's preview URI verbatim, and our preview URIs
+        // are WebP thumbnails, so translate at the entry of both.
+        val resolverClass = "Lcom/discord/media/utils/MediaResolver;"
+        listOf(
+            mutableClassDefBy(resolverClass).methods
+                .first { it.name == "handleVideoMetadata" && it.parameterTypes.size == 1 },
+            mutableClassDefBy(resolverClass).methods
+                .first { it.name == "handleVideo" && it.parameterTypes.size == 4 },
+        ).forEach { method ->
+            val uriRegister = method.parameterRegister(0)
+            if (uriRegister <= 15) {
+                method.addSmali(
+                    0,
+                    """
+                        invoke-static {v$uriRegister}, L$HOOKS;->toOriginal(Landroid/net/Uri;)Landroid/net/Uri;
+                        move-result-object v$uriRegister
+                    """.trimIndent(),
+                )
+            } else {
+                // A non-range invoke can only address v0-v15, so shuffle through a scratch
+                // register; v0 is dead at method entry (parameters live in the top registers).
+                val scratch = method.scratchRegister()
+                method.addSmali(
+                    0,
+                    """
+                        move-object/from16 v$scratch, v$uriRegister
+                        invoke-static {v$scratch}, L$HOOKS;->toOriginal(Landroid/net/Uri;)Landroid/net/Uri;
+                        move-result-object v$scratch
+                        move-object/from16 v$uriRegister, v$scratch
+                    """.trimIndent(),
+                )
+            }
+        }
     }
 }
 
@@ -393,6 +453,52 @@ val tumblrImmichMediaPatch = bytecodePatch(
                 iget-wide v1, p0, Lcom/tumblr/model/GalleryMedia;->a:J
             """.trimIndent(),
         )
+
+        // Video item URIs are built straight onto the MediaStore video collection at call
+        // sites that never pass through GalleryMedia.d() — PostGalleryFragment's video size
+        // and VideoBlock builders, and anc$f's adapter. A stock video URI for one of our ids
+        // points at a MediaStore row that does not exist, which is how video posting fails.
+        // Rewrite every ContentUris.withAppendedId call in the gallery and posting stacks to
+        // a conditional hook: our ids resolve to the provider, everything else runs stock.
+        val mediaStoreCallers = HashSet<String>()
+        classDefForEach { classDef ->
+            val type = classDef.type
+            if (type.startsWith("Lcom/tumblr/") || type in OBFUSCATED_MEDIA_CALLERS) {
+                mediaStoreCallers.add(type)
+            }
+        }
+        var appendRewrites = 0
+        mediaStoreCallers.forEach { type ->
+            mutableClassDefByOrNull(type)?.methods?.forEach { method ->
+                val implementation = method.implementation ?: return@forEach
+                implementation.instructions.indices.forEach { index ->
+                    val instruction = implementation.instructions[index]
+                    val reference = (instruction as? ReferenceInstruction)?.reference
+                    if (reference !is MethodReference ||
+                        reference.definingClass != "Landroid/content/ContentUris;" ||
+                        reference.name != "withAppendedId"
+                    ) {
+                        return@forEach
+                    }
+                    val registers = instruction as BuilderInstruction35c
+                    val arguments = ArrayList<String>(registers.registerCount)
+                    val encoded = intArrayOf(
+                        registers.registerC,
+                        registers.registerD,
+                        registers.registerE,
+                        registers.registerF,
+                    )
+                    repeat(registers.registerCount) { arguments.add("v${encoded[it]}") }
+                    method.replaceSmali(
+                        index,
+                        "invoke-static {${arguments.joinToString(", ")}}, " +
+                            "L$HOOKS;->appendId(Landroid/net/Uri;J)Landroid/net/Uri;",
+                    )
+                    appendRewrites++
+                }
+            }
+        }
+        check(appendRewrites > 0) { "No ContentUris.withAppendedId calls found in the gallery classes" }
     }
 }
 
