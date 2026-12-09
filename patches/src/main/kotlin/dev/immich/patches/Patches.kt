@@ -454,6 +454,28 @@ val tumblrImmichMediaPatch = bytecodePatch(
             """.trimIndent(),
         )
 
+        // foc.b(Context, Uri): File is the one URI-to-file function on the upload path
+        // (e1o's queue and f0b both go through it). It wraps the _data value in a File and
+        // the queue byte-copies that file, so ours has to be materialised here — exactly
+        // for the items being posted. Single-image posts previously worked only because
+        // the optimizer's BitmapFactory.decodeFile call hit the decodeFile hook; the
+        // multi-image queue byte-copies and failed silently.
+        val focB = mutableClassDefBy("Lfoc;")
+            .methods
+            .first {
+                it.name == "b" &&
+                    it.parameterTypes ==
+                        listOf("Landroid/content/Context;", "Landroid/net/Uri;") &&
+                    it.returnType == "Ljava/io/File;"
+            }
+
+        focB.injectImmichShortcut(
+            hook = "stageOriginal",
+            descriptor = "(Landroid/net/Uri;)Ljava/io/File;",
+            arguments = "v" + focB.parameterRegister(1),
+            prefix = null,
+        )
+
         // Video item URIs are built straight onto the MediaStore video collection at call
         // sites that never pass through GalleryMedia.d() — PostGalleryFragment's video size
         // and VideoBlock builders, and anc$f's adapter. A stock video URI for one of our ids

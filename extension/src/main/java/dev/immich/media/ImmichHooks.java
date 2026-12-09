@@ -271,6 +271,27 @@ public final class ImmichHooks {
         return null;
     }
 
+    /**
+     * Stages the original for one of our media URIs and returns it as a real file, or null
+     * for anything else so stock behaviour runs. Tumblr's upload queue resolves URIs through
+     * foc.b, which wraps the {@code _data} value in a File and byte-copies it; a content URI
+     * cannot be opened that way, so the materialisation happens here — exactly for the items
+     * being posted, never for rows that are merely browsed.
+     */
+    public static File stageOriginal(Uri uri) {
+        ImmichConfig config = ImmichConfig.peek();
+        if (config == null || uri == null) {
+            return null;
+        }
+        String value = uri.toString();
+        if (!value.startsWith("content://") || !value.contains(config.authority)) {
+            return null;
+        }
+        String path = ImmichStage.localPath(config.context(), value);
+        ImmichLog.d("stageOriginal(" + value + ") -> " + path);
+        return path == null ? null : new File(path);
+    }
+
     /** True when the id was handed out by our provider rather than by MediaStore. */
     private static boolean isImmichId(Context context, long id) {
         if (context == null || id <= 0L) {

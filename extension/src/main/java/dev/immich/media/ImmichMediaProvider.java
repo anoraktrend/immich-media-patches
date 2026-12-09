@@ -91,20 +91,11 @@ public final class ImmichMediaProvider extends ContentProvider {
             long id = parseLong(segments.get(1), -1L);
             ImmichAsset asset = id > 0L ? store.assetFor(id) : null;
             if (asset != null) {
-                String staged = null;
-                if (contains(columns, "_data")) {
-                    // Spike: who triggers staging per row?
-                    ImmichLog.d("staging caller for " + id + ":\n"
-                            + android.util.Log.getStackTraceString(new Throwable("staging")));
-                    // Upload paths (UriUtil.getRealPathFromUri, sld.g, Discord's lossless
-                    // upload) wrap _data in a File, so it has to be a real path. Single item
-                    // queries are the ones that matter, and the picker grid reads the URI
-                    // itself, so staging here does not make browsing download originals.
-                    File file = ImmichStage.stage(getContext(), asset);
-                    if (file != null) {
-                        staged = file.getAbsolutePath();
-                    }
-                }
+                // _data is the item's content URI, exactly as the collection queries report
+                // it. Nothing stages here: the grid binds every visible row, and Fresco's
+                // EXIF probe (LocalExifThumbnailProducer) resolves _data per cell, so
+                // downloading originals at query time made browsing fetch every asset.
+                // Staging happens on demand in ImmichHooks at upload and decode time.
                 if (asset.size <= 0L) {
                     // Callers such as the uploader validate the media by size, and the timeline
                     // row does not carry one. Resolve it here, where it is a single item —
@@ -116,9 +107,9 @@ public final class ImmichMediaProvider extends ContentProvider {
                         ImmichLog.d("resolved size for " + id + " = " + size);
                     }
                 }
-                rows.add(row(columns, asset, id, staged));
+                rows.add(row(columns, asset, id, null));
                 ImmichLog.d("item " + uri + " columns=" + join(columns)
-                        + " staged=" + staged + " size=" + asset.size);
+                        + " size=" + asset.size);
             }
             ImmichLog.d("query " + uri + " rows=" + rows.size());
             return new CoercingCursor(columns, rows);
