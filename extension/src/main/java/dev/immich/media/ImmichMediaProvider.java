@@ -93,6 +93,9 @@ public final class ImmichMediaProvider extends ContentProvider {
             if (asset != null) {
                 String staged = null;
                 if (contains(columns, "_data")) {
+                    // Spike: who triggers staging per row?
+                    ImmichLog.d("staging caller for " + id + ":\n"
+                            + android.util.Log.getStackTraceString(new Throwable("staging")));
                     // Upload paths (UriUtil.getRealPathFromUri, sld.g, Discord's lossless
                     // upload) wrap _data in a File, so it has to be a real path. Single item
                     // queries are the ones that matter, and the picker grid reads the URI
