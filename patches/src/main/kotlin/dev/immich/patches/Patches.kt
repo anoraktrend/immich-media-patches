@@ -387,10 +387,13 @@ val tumblrImmichMediaPatch = bytecodePatch(
 
         // Anything in the app that calls BitmapFactory.decodeFile with our _data values fails,
         // because they are content URIs. The hook delegates for real paths, so redirecting the
-        // whole app package is behaviour preserving.
+        // whole app package is behaviour preserving. csa lives outside that package and its
+        // dimension probe (csa.i, called from the e1o/f0b optimizers) decides whether uploads
+        // are resized to 2048px — without the redirect the probe reads -1 and originals go up
+        // unoptimized.
         val decoders = ArrayList<String>()
         classDefForEach { classDef ->
-            if (classDef.type.startsWith("Lcom/tumblr/")) {
+            if (classDef.type.startsWith("Lcom/tumblr/") || classDef.type == "Lcsa;") {
                 decoders.add(classDef.type)
             }
         }
