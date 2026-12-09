@@ -17,9 +17,10 @@ without passing through the hooks that images use: Discord's video path reads
 duration/dimensions and transcodes straight from the attachment URI
 (`MediaResolver.handleVideoMetadata` / `handleVideo`), and Tumblr builds video item URIs
 onto the MediaStore video collection at several call sites that never call
-`GalleryMedia.d()`. Both are covered since 2.1.1. Attaching a large video takes a few
-seconds because the original is staged in full before upload; streaming with range
-requests is a possible future optimization.
+`GalleryMedia.d()`. Both are covered since 2.1.1; since 2.2.0 the original is staged
+once, at upload time, and browsing the gallery downloads nothing (a large video still
+takes as long as its single download; parallel ranged downloads through the bridge are
+a possible follow-up).
 
 ## Releases
 
